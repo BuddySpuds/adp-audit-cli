@@ -8,7 +8,7 @@ Audit a site against the
 
 ## What it checks
 
-ADP 3.1 has one required level. Every content page has a markdown copy, and
+ADP 3.2 has one required level. Every content page has a markdown copy, and
 the page body links to it. The tool:
 
 1. reads `robots.txt` and the sitemaps it names;
@@ -18,7 +18,17 @@ the page body links to it. The tool:
    crawlers;
 4. reports, as a recommendation, whether the copy is listed in a sitemap;
 5. reports which of the optional endpoints (`llms.txt`, a meta-index, feeds,
-   agent manifests) the site serves.
+   agent manifests, a search endpoint for agents) the site serves;
+6. reports two optional things that hosting platforms now provide: whether a
+   page answers a request that prefers markdown with markdown at its own URL,
+   and whether pages carry the `agent:` tags that advertise a search
+   endpoint. Cloudflare's Markdown for Agents and Search for Agents show up
+   here.
+
+Step 6 never changes the Level 1 result. A site that serves markdown at the
+page URL and has no linked copy at its own URL is told so: Level 1 still
+needs the copy, for crawlers that follow body links and for caches that
+ignore the `Accept` header.
 
 The list of levels, requirements and endpoints is not written in this tool.
 It is read from the ADP registry, a copy of which ships in the package
@@ -46,7 +56,7 @@ adp-audit example.com
 ```
 
 ```
-example.com  ADP 3.1
+example.com  ADP 3.2
 Level 1 (page copies, required): partial  3 of 5 sampled pages conform
 
 robots.txt: yes   sitemap: yes   URLs in sitemap: 325   markdown copies in sitemap: 0

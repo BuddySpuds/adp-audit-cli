@@ -208,3 +208,114 @@ async def test_html_catch_all_does_not_count_as_an_endpoint():
     found = {e.id: e for e in result.endpoints}
     assert found["knowledge_graph"].found is False
     assert found["knowledge_graph"].error == "answered with an HTML page"
+
+
+# ---- ADP 3.2: platform features (optional, reported, never scored) ----------
+
+AGENT_HEAD = (
+    '<meta name="agent:endpoint" content="https://example.com/.well-known/search?q={query}">'
+    '<meta name="agent:method" content="GET">'
+)
+
+
+def negotiating_site(overrides=None, vary="Accept"):
+    """A site that answers a request preferring markdown with markdown."""
+    base = {
+        "/robots.txt": (200, "text/plain", ROBOTS),
+        "/sitemap.xml": (200, "application/xml", SITEMAP),
+        "/news/launch": (200, "text/html", PAGE),
+        "/news/launch.md": (200, "text/markdown; charset=utf-8", COPY),
+    }
+    base.update(overrides or {})
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        route = base.get(request.url.path)
+        if route is None:
+            return httpx.Response(404)
+        status, kind, body = route
+        prefers_md = request.headers.get("accept", "").startswith("text/markdown")
+        if prefers_md and kind.startswith("text/html"):
+            headers = {"content-type": "text/markdown; charset=utf-8"}
+            if vary:
+                headers["vary"] = vary
+            return httpx.Response(200, headers=headers, text=COPY)
+        return httpx.Response(status, headers={"content-type": kind}, text=body)
+
+    return httpx.MockTransport(handler)
+
+
+def test_registry_3_2_lists_the_optional_platform_surfaces():
+    assert registry.version() == "3.2"
+    optional = {r["id"] for r in registry.page_requirements() if r["status"] == "optional"}
+    assert optional == {"same_url_markdown"}
+    assert "/.well-known/search" in {e["path"] for e in registry.endpoints(2)}
+    # Nothing new is required.
+    assert {r["id"] for r in registry.page_requirements(required_only=True)} == {
+        "markdown_copy",
+        "body_link",
+        "crawl_allowed",
+    }
+
+
+async def test_a_plain_site_does_not_serve_markdown_at_the_page_url():
+    page = (await run()).pages[0]
+    assert page.same_url_markdown is False and page.conforms
+
+
+async def test_markdown_at_the_page_url_is_reported():
+    result = await audit_domain("example.com", transport=negotiating_site())
+    page = result.pages[0]
+    assert page.same_url_markdown is True and page.vary_accept is True
+    assert page.conforms and result.level_1 == "met"
+
+
+async def test_markdown_at_the_page_url_without_vary_is_flagged():
+    result = await audit_domain("example.com", transport=negotiating_site(vary=None))
+    page = result.pages[0]
+    assert page.same_url_markdown is True and page.vary_accept is False
+    assert "Vary: Accept" in page.note
+
+
+async def test_markdown_at_the_page_url_does_not_replace_the_linked_copy():
+    """A platform feature alone is not Level 1 (specification section 3.8)."""
+    bare = "<!doctype html><html><head></head><body><h1>Launch</h1></body></html>"
+    result = await audit_domain(
+        "example.com", transport=negotiating_site({"/news/launch": (200, "text/html", bare)})
+    )
+    page = result.pages[0]
+    assert page.same_url_markdown is True
+    assert page.conforms is False and result.level_1 == "not met"
+    assert "linked copy" in page.note
+
+
+async def test_agent_tags_are_reported_with_the_endpoint_they_name():
+    page = PAGE.replace("<head>", "<head>" + AGENT_HEAD)
+    result = await run({"/news/launch": (200, "text/html", page)})
+    assert result.pages[0].agent_endpoint == "https://example.com/.well-known/search?q={query}"
+    assert result.agent_tags_pages == 1
+    assert (await run()).agent_tags_pages == 0
+
+
+async def test_search_endpoint_is_asked_a_question_and_must_not_answer_html():
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/.well-known/search":
+            seen.append(request.url.query.decode())
+            return httpx.Response(
+                200, headers={"content-type": "text/markdown"}, text="# Search results"
+            )
+        return httpx.Response(404)
+
+    result = await audit_domain("example.com", transport=httpx.MockTransport(handler))
+    search = next(e for e in result.endpoints if e.id == "well_known_search")
+    assert search.found is True and seen and seen[0].startswith("q=")
+
+    html = await run({"/.well-known/search": (200, "text/html", "<html></html>")})
+    assert next(e for e in html.endpoints if e.id == "well_known_search").found is False
+
+
+async def test_json_output_carries_the_optional_findings():
+    data = (await audit_domain("example.com", transport=negotiating_site())).to_dict()
+    assert data["pages"][0]["same_url_markdown"] is True
+    assert data["pages_same_url_markdown"] == 1 and data["agent_tags_pages"] == 0

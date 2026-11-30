@@ -6,17 +6,19 @@ from adp_audit.audit import (
     PageResult,
     audit_domain,
     choose_pages,
+    find_agent_endpoint,
     find_copy,
     parse_sitemap,
 )
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 __all__ = [
     "AuditResult",
     "EndpointResult",
     "PageResult",
     "audit_domain",
     "choose_pages",
+    "find_agent_endpoint",
     "find_copy",
     "parse_sitemap",
 ]

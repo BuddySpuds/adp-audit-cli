@@ -38,6 +38,7 @@ def render(result: AuditResult, console: Console, verbose: bool) -> None:
     table.add_column("Body link")
     table.add_column("Crawlable")
     table.add_column("In sitemap (rec.)")
+    table.add_column("MD at page URL (opt.)")
     table.add_column("Note", overflow="fold")
     for page in result.pages:
         table.add_row(
@@ -46,9 +47,16 @@ def render(result: AuditResult, console: Console, verbose: bool) -> None:
             _mark(page.body_link),
             _mark(page.crawl_allowed),
             "yes" if page.sitemap_listing else "no",
+            "yes" if page.same_url_markdown else "no",
             page.note or "",
         )
     console.print(table)
+
+    console.print(
+        f"Optional: markdown at the page URL on {result.pages_same_url_markdown} of "
+        f"{len(result.pages)} sampled pages; agent: search tags on "
+        f"{result.agent_tags_pages}\n"
+    )
 
     names = {entry["level"]: entry["name"] for entry in registry.levels()}
     optional = Table(title="Optional levels")

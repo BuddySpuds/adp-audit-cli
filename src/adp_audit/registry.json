@@ -1,7 +1,7 @@
 {
   "protocol": "AI Discovery Protocol",
-  "version": "3.1",
-  "updated": "2026-11-13",
+  "version": "3.2",
+  "updated": "2026-11-30",
   "canonical": "https://raw.githubusercontent.com/BuddySpuds/AI-Discovery-Protocol/main/registry/adp-registry.json",
   "levels": [
     {
@@ -63,6 +63,12 @@
       "level": 1,
       "status": "recommended",
       "description": "The page head carries <link rel=\"alternate\" type=\"text/markdown\"> pointing at the copy."
+    },
+    {
+      "id": "same_url_markdown",
+      "level": 1,
+      "status": "optional",
+      "description": "A request for the page whose Accept header prefers text/markdown is answered with the markdown copy at the page URL, with Vary: Accept. The copy at its own URL and the body link are still required."
     }
   ],
   "endpoints": [
@@ -77,6 +83,7 @@
     {"id": "knowledge_graph", "path": "/knowledge-graph.json", "level": 2, "category": "context", "status": "optional", "description": "Schema.org entity catalogue as JSON-LD"},
     {"id": "well_known_ai", "path": "/.well-known/ai.json", "level": 2, "category": "context", "status": "optional", "description": "Well-known pointer to the meta-index"},
     {"id": "opensearch", "path": "/opensearch.xml", "level": 2, "category": "context", "status": "optional", "description": "OpenSearch description of the site search"},
+    {"id": "well_known_search", "path": "/.well-known/search", "level": 2, "category": "context", "status": "optional", "description": "Site search for agents that answers with retrieved content in markdown (the convention of Cloudflare Search for Agents)"},
 
     {"id": "feed_json", "path": "/feed.json", "level": 3, "category": "feeds", "status": "optional", "description": "JSON Feed of recent content"},
     {"id": "rss", "path": "/rss.xml", "level": 3, "category": "feeds", "status": "optional", "description": "RSS feed of recent content"},

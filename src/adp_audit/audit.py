@@ -5,6 +5,12 @@ sitemap, each tested for a markdown copy that is linked from the page body
 and open to AI crawlers. Whether the copy is listed in a sitemap is reported
 as a recommendation. Levels 2 to 4 are optional
 endpoints; the audit reports which are served and gives them no score.
+
+Two optional surfaces from ADP 3.2 are reported and never scored: whether a
+page answers a request that prefers markdown with markdown at its own URL
+(section 3.8), and whether pages carry the ``agent:`` tags that advertise a
+search endpoint (section 4.10). Platform features such as Cloudflare's
+Markdown for Agents and Search for Agents show up here.
 """
 
 import asyncio
@@ -20,10 +26,12 @@ import httpx
 
 from adp_audit import registry
 
-USER_AGENT = "adp-audit-cli/0.2.0 (+https://github.com/BuddySpuds/adp-audit-cli)"
+USER_AGENT = "adp-audit-cli/0.3.0 (+https://github.com/BuddySpuds/adp-audit-cli)"
 AI_CRAWLERS = ("GPTBot", "OAI-SearchBot", "ClaudeBot", "PerplexityBot")
 MARKDOWN_SUFFIXES = (".md", ".markdown")
 MARKDOWN_TYPES = ("text/markdown", "text/plain", "text/x-markdown")
+PREFERS_MARKDOWN = "text/markdown, text/html;q=0.9, */*;q=0.8"
+SEARCH_ENDPOINT_ID = "well_known_search"
 MAX_SITEMAPS = 8
 TIMEOUT = 15.0
 
@@ -39,6 +47,10 @@ class PageResult:
     sitemap_listing: bool = False
     crawl_allowed: bool = False
     alternate_link: bool = False
+    # Optional (ADP 3.2). Reported, never part of ``conforms``.
+    same_url_markdown: bool = False
+    vary_accept: bool = False
+    agent_endpoint: Optional[str] = None
     note: Optional[str] = None
 
     @property
@@ -86,6 +98,14 @@ class AuditResult:
             return "met"
         return "partial" if self.pages_conforming else "not met"
 
+    @property
+    def pages_same_url_markdown(self) -> int:
+        return sum(1 for page in self.pages if page.same_url_markdown)
+
+    @property
+    def agent_tags_pages(self) -> int:
+        return sum(1 for page in self.pages if page.agent_endpoint)
+
     def optional_levels(self) -> dict[int, dict]:
         summary: dict[int, dict] = {}
         for result in self.endpoints:
@@ -107,6 +127,8 @@ class AuditResult:
             "markdown_urls_in_sitemap": self.markdown_urls_in_sitemap,
             "pages_sampled": len(self.pages),
             "pages_conforming": self.pages_conforming,
+            "pages_same_url_markdown": self.pages_same_url_markdown,
+            "agent_tags_pages": self.agent_tags_pages,
             "pages": [dict(asdict(p), conforms=p.conforms) for p in self.pages],
             "optional_levels": self.optional_levels(),
             "endpoints": [asdict(e) for e in self.endpoints],
@@ -121,6 +143,7 @@ class _LinkParser(HTMLParser):
         self.in_body = False
         self.head_alternates: list[str] = []
         self.body_links: list[str] = []
+        self.agent_tags: dict[str, str] = {}
 
     def handle_starttag(self, tag, attrs):
         attributes = {name: (value or "") for name, value in attrs}
@@ -132,6 +155,10 @@ class _LinkParser(HTMLParser):
             if "alternate" in rel and kind.startswith("text/markdown"):
                 if attributes.get("href"):
                     self.head_alternates.append(attributes["href"])
+        elif tag == "meta" and not self.in_body:
+            name = attributes.get("name", "").lower()
+            if name.startswith("agent:") and attributes.get("content"):
+                self.agent_tags.setdefault(name, attributes["content"])
         elif tag == "a" and self.in_body and attributes.get("href"):
             self.body_links.append(attributes["href"])
 
@@ -186,6 +213,16 @@ def find_copy(page_url: str, html: str) -> tuple[Optional[str], bool, bool]:
     return copy, False, bool(copy)
 
 
+def find_agent_endpoint(html: str) -> Optional[str]:
+    """The search endpoint a page advertises in an ``agent:endpoint`` tag."""
+    parser = _LinkParser()
+    try:
+        parser.feed(html)
+    except Exception:
+        pass
+    return parser.agent_tags.get("agent:endpoint")
+
+
 def parse_sitemap(xml_text: str) -> tuple[list[str], list[str]]:
     """Return (page URLs, child sitemap URLs) from a sitemap document."""
     try:
@@ -225,11 +262,30 @@ def choose_pages(urls: list[str], sample: int) -> list[str]:
     return chosen
 
 
-async def _get(client: httpx.AsyncClient, url: str) -> Optional[httpx.Response]:
+async def _get(
+    client: httpx.AsyncClient, url: str, headers: Optional[dict] = None
+) -> Optional[httpx.Response]:
     try:
-        return await client.get(url, follow_redirects=True, timeout=TIMEOUT)
+        return await client.get(
+            url, follow_redirects=True, timeout=TIMEOUT, headers=headers
+        )
     except Exception:
         return None
+
+
+async def _check_same_url_markdown(
+    client: httpx.AsyncClient, page_url: str, result: "PageResult"
+) -> None:
+    """Does the page URL answer a request that prefers markdown with markdown?"""
+    response = await _get(client, page_url, headers={"Accept": PREFERS_MARKDOWN})
+    if response is None or response.status_code != 200:
+        return
+    kind = response.headers.get("content-type", "").lower()
+    if not kind.startswith("text/markdown") or _looks_like_html(response.text):
+        return
+    result.same_url_markdown = True
+    varies = response.headers.get("vary", "").lower().split(",")
+    result.vary_accept = "accept" in [value.strip() for value in varies]
 
 
 def _looks_like_html(text: str) -> bool:
@@ -252,8 +308,15 @@ async def _check_page(
     result.copy_url = copy_url
     result.body_link = in_body
     result.alternate_link = in_head
+    result.agent_endpoint = find_agent_endpoint(response.text)
+    await _check_same_url_markdown(client, page_url, result)
     if not copy_url:
         result.note = "no link to a markdown copy"
+        if result.same_url_markdown:
+            result.note = (
+                "serves markdown at the page URL; Level 1 also needs a "
+                "linked copy at its own URL"
+            )
         return result
 
     copy = await _get(client, copy_url)
@@ -283,6 +346,9 @@ async def _check_page(
             result.note = "robots.txt blocks an AI crawler"
         elif not result.sitemap_listing:
             result.note = "recommended: list the copy in a sitemap"
+    if result.same_url_markdown and not result.vary_accept:
+        if result.note is None or result.note.startswith("recommended"):
+            result.note = "markdown at the page URL is served without Vary: Accept"
     return result
 
 
@@ -297,8 +363,10 @@ async def _check_endpoint(
         status=endpoint["status"],
         found=False,
     )
+    # A search endpoint answers a question, so it is asked one.
+    query = "?q=test" if endpoint["id"] == SEARCH_ENDPOINT_ID else ""
     for path in [endpoint["path"], *endpoint.get("aliases", [])]:
-        response = await _get(client, f"{base_url}{path}")
+        response = await _get(client, f"{base_url}{path}{query}")
         if response is None:
             result.error = "request failed"
             continue
